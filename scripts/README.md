@@ -75,3 +75,12 @@ python3 data_gen.py -m 1000000 -n 100000000 --alpha 1 > /disk/data/zipf_1_1_100.
 
 python3 data_gen.py -m 10000000 -n 100000000 --alpha 1 --bin-output zipf_1_10_100.oracleGeneral
 ```
+
+## Check a change for performance regressions
+
+`perf_compare.sh` builds `cachesim` from a base ref and from your working tree and runs both on the Twitter trace from the base commit. It prints median wall time and median peak RSS for each algorithm. It fails if cachesim reports fewer requests than the trace has or if median peak RSS grows by more than `RSS_LIMIT_PCT` (default 2%). Each replay is stopped after `RUN_TIMEOUT` seconds (default 600). Both builds use the system allocator instead of tcmalloc so that peak RSS is stable between runs. CI runs it on pull requests that can be merged. For a PR that adds memory on purpose, add the `perf-ok` label and re-run the job, and it will only report peak RSS. It runs on Linux and needs git, CMake, Ninja, a C/C++ compiler, the build dependencies, zstd, `timeout` and GNU time at `/usr/bin/time`.
+
+```bash
+scripts/perf_compare.sh origin/develop
+RUNS=3 ALGOS="lru lecar" RSS_LIMIT_PCT=5 RUN_TIMEOUT=300 scripts/perf_compare.sh origin/develop
+```

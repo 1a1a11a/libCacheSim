@@ -49,3 +49,33 @@ jobs:
           export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:verbosity=1"
           ctest -C ${{env.BUILD_TYPE}} --output-on-failure --parallel
 
+  perf:
+    name: perf vs base branch
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Prepare
+        run: bash scripts/install_dependency.sh
+      - name: Compare with base branch
+        # bash here turns on pipefail so a failure is not hidden by tee
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        # A perf-ok label turns off the RSS limit. Labels are read here so a re-run picks up a new one.
+        # HEAD is the PR merge commit and HEAD^1 is the base it merged into
+        run: |
+          labels=$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')
+          if grep -qx perf-ok <<<"$labels"; then
+            echo "perf-ok label found, so peak RSS is only reported" | tee -a "$GITHUB_STEP_SUMMARY"
+            export RSS_LIMIT_PCT=9999
+          fi
+          scripts/perf_compare.sh HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
