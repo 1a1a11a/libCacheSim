@@ -453,6 +453,32 @@ static void test_S3FIFO(gconstpointer user_data) {
   test_cache_algorithm(user_data, &test_data_truth[21]);
 }
 
+// An object that cannot enter the small queue must not evict residents.
+static void test_S3FIFO_small_boundary(void) {
+  common_cache_params_t cc_params = {.cache_size = 100, .hashpower = 8};
+  cache_t *cache = S3FIFO_init(cc_params, "small-size-ratio=0.1");
+  request_t *req = new_request();
+  req->obj_size = 1;
+  for (obj_id_t id = 1; id <= 100; id++) {
+    req->obj_id = id;
+    cache->get(cache, req);
+  }
+  g_assert_cmpint(cache->get_occupied_byte(cache), ==, 100);
+
+  req->obj_id = 101;
+  req->obj_size = 10;
+  g_assert_false(cache->get(cache, req));
+  g_assert_cmpint(cache->get_occupied_byte(cache), ==, 100);
+  g_assert_null(cache->find(cache, req, false));
+  g_assert_false(cache->can_insert(cache, req));
+
+  req->obj_size = 9;
+  g_assert_false(cache->get(cache, req));
+  g_assert_nonnull(cache->find(cache, req, false));
+  free_request(req);
+  cache->cache_free(cache);
+}
+
 // An object read more than INT32_MAX times since the main FIFO last passed it
 // is the hottest object in the cache. Its 64-bit counter must survive the
 // eviction loop's local copy, or the loop sees a negative count and evicts it.
@@ -883,6 +909,8 @@ int main(int argc, char *argv[]) {
                        test_QDLP_FIFO);
   g_test_add_data_func("/libCacheSim/cacheAlgo_Random", reader, test_Random);
   g_test_add_data_func("/libCacheSim/cacheAlgo_S3FIFO", reader, test_S3FIFO);
+  g_test_add_func("/libCacheSim/cacheAlgo_S3FIFO_small_boundary",
+                  test_S3FIFO_small_boundary);
   g_test_add_func("/libCacheSim/cacheAlgo_S3FIFO_main_freq_beyond_int32",
                   test_S3FIFO_main_freq_beyond_int32);
 #ifdef SUPPORT_TTL
