@@ -49,6 +49,36 @@ jobs:
           export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:verbosity=1"
           ctest -C ${{env.BUILD_TYPE}} --output-on-failure --parallel
 
+  three-l-cache:
+    name: 3LCache / LightGBM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Use the wheel's native library and matching C API headers.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/LightGBM
+          ref: d02a01ac6f51d36c9e62388243bcb75c3b1b1774 # v4.6.0
+          path: lightgbm-src
+          sparse-checkout: include/LightGBM
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libglib2.0-dev libzstd-dev
+          python3 -m pip install --only-binary=:all: --no-deps --target "$RUNNER_TEMP/deps" lightgbm==4.6.0
+      - name: Build and test 3LCache
+        run: |
+          export CPLUS_INCLUDE_PATH="$PWD/lightgbm-src/include"
+          cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Debug -DENABLE_3L_CACHE=ON \
+            -DLIGHTGBM_PATH="$CPLUS_INCLUDE_PATH" \
+            -DLIGHTGBM_LIB="$RUNNER_TEMP/deps/lightgbm/lib/lib_lightgbm.so"
+          cmake --build build --target testThreeLCache
+          ctest --test-dir build -R '^testThreeLCache$' --no-tests=error --output-on-failure
+
   perf:
     name: perf vs base branch
     if: github.event_name == 'pull_request'
