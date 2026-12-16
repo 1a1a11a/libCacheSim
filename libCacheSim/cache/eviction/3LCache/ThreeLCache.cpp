@@ -288,7 +288,8 @@ vector<int32_t> ThreeLCacheCache::quick_demotion() {
     const auto &obj = new_objects[i++];
     auto entry = key_map.find(obj.key);
     if (entry == key_map.end()) {
-      // Ghost metadata can expire before we consume this admission.
+      // When the history window fills, erase_out_cache() can remove the
+      // ghost metadata before we consume this admission.
       new_obj_size -= obj.admission_size;
       continue;
     }
