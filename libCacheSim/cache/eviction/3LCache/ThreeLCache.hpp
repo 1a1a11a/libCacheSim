@@ -264,8 +264,11 @@ class ThreeLCacheCache : public webcachesim::Cache {
   vector<HeapUint> pred_times;
   // the step length and interval of the eviction candidate object sampling
   uint64_t scan_length = 0;
-  // new object
-  vector<uint64_t> new_obj_keys;
+  struct NewObjectEntry {
+    uint64_t key;
+    uint64_t admission_size;
+  };
+  vector<NewObjectEntry> new_objects;
   // the size of the new object
   uint64_t new_obj_size = 0;
   // the number of the eviction object
