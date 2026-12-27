@@ -205,6 +205,26 @@ expect_output "cachesim accepts --warmup-sec=-1 without dropping requests" "10 r
 	"${BIN_DIR}/cachesim" "${TRACE}" vscsi lru 1mb \
 	--num-req=10 --hashpower=8 --warmup-sec=-1
 
+# One cache size and several run in different loops, which must count the same
+# requests, also when a timestamp steps back before the first request or the end
+# of the warmup.
+cat >step-back.csv <<'CSV'
+time,id,size
+10,1,1
+9,2,1
+11,1,1
+12,3,1
+11,4,1
+CSV
+for case in -1:5 0:5 1:3 2:2; do
+	for size in 100 100,200; do
+		expect_output "cachesim --warmup-sec=${case%:*} counts ${case#*:} requests, size ${size}" \
+			" ${case#*:} req" "${BIN_DIR}/cachesim" step-back.csv csv lru "${size}" \
+			-t "time-col=1, obj-id-col=2, obj-size-col=3, obj-id-is-num=true" \
+			--hashpower=8 "--warmup-sec=${case%:*}"
+	done
+done
+
 # Zero has historically disabled sampling; keep it alongside valid fractions.
 for value in 0 0.5 5e-1 1 4.656612875245797e-10 4.656612875245798e-10; do
 	expect_ok "cachesim accepts --sample-ratio=${value}" \

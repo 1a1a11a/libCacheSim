@@ -44,7 +44,9 @@ void simulate(reader_t *reader, cache_t *cache, int report_interval,
     }
 
     req->clock_time -= start_ts;
-    if (req->clock_time <= warmup_sec) {
+    // Warmup ends for good at the first request at or after warmup_sec, as in
+    // simulator.c. A later request may be stamped before the first one.
+    if (start_time < 0 && req->clock_time < warmup_sec) {
       cache->get(cache, req);
       read_one_req(reader, req);
       continue;
