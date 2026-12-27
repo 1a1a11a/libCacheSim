@@ -25,9 +25,9 @@ static const cache_test_data_t test_data_truth[] = {
      .hashpower = 20,
      .req_cnt_true = 113872,
      .req_byte_true = 4368040448,
-     .miss_cnt_true = {90252, 85861, 78168, 74297, 67381, 65685, 64439, 64772},
-     .miss_byte_true = {4068098560, 3821026816, 3525644800, 3296890368,
-                        2868538880, 2771180032, 2699484672, 2712971264}},
+     .miss_cnt_true = {90508, 86391, 81011, 77387, 67254, 65685, 64439, 65719},
+     .miss_byte_true = {4078980096, 3863942144, 3614154752, 3395873280,
+                        2861431808, 2771180032, 2699484672, 2722894848}},
     {.cache_name = "Belady",
      .hashpower = 20,
      .req_cnt_true = 113872,
@@ -328,6 +328,40 @@ static void test_cache_algorithm(gconstpointer user_data,
 // Individual test functions (ordered alphabetically)
 static void test_ARC(gconstpointer user_data) {
   test_cache_algorithm(user_data, &test_data_truth[0]);
+}
+
+static uint64_t ARC_miss_cnt_with_unit(reader_t *reader, int64_t cache_size,
+                                       int64_t unit) {
+  common_cache_params_t cc_params = {.cache_size = cache_size / unit,
+                                     .hashpower = 20,
+                                     .default_ttl = DEFAULT_TTL};
+  cache_t *cache = ARC_init(cc_params, NULL);
+  request_t *req = new_request();
+  uint64_t n_miss = 0;
+
+  reset_reader(reader);
+  while (read_one_req(reader, req) == 0) {
+    g_assert_cmpint(req->obj_size % unit, ==, 0);
+    req->obj_size /= unit;
+    if (!cache->get(cache, req)) n_miss++;
+  }
+  reset_reader(reader);
+
+  free_request(req);
+  cache->cache_free(cache);
+  return n_miss;
+}
+
+/* ARC's target p is in bytes, so its adaptation step has to be in bytes too.
+ * Measuring the objects and the cache in 512-byte sectors instead of bytes
+ * fits the same objects and must give the same misses. */
+static void test_ARC_size_unit(gconstpointer user_data) {
+  reader_t *reader = (reader_t *)user_data;
+
+  for (int64_t size = STEP_SIZE; size <= CACHE_SIZE; size += STEP_SIZE) {
+    g_assert_cmpuint(ARC_miss_cnt_with_unit(reader, size, 1), ==,
+                     ARC_miss_cnt_with_unit(reader, size, 512));
+  }
 }
 
 static void test_Belady(gconstpointer user_data) {
@@ -881,6 +915,8 @@ int main(int argc, char *argv[]) {
 
   // Test registrations (ordered alphabetically)
   g_test_add_data_func("/libCacheSim/cacheAlgo_ARC", reader, test_ARC);
+  g_test_add_data_func("/libCacheSim/cacheAlgo_ARC_size_unit", reader,
+                       test_ARC_size_unit);
   g_test_add_data_func("/libCacheSim/cacheAlgo_Cacheus", reader, test_Cacheus);
   g_test_add_data_func("/libCacheSim/cacheAlgo_CAR", reader, test_CAR);
   g_test_add_data_func("/libCacheSim/cacheAlgo_Clock", reader, test_Clock);

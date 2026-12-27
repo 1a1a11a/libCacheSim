@@ -247,6 +247,8 @@ static cache_obj_t *ARC_find(cache_t *cache, const request_t *req,
 
   if (obj->ARC.ghost) {
     // ghost hit
+    // the paper counts p in pages, p here is in bytes, so each step is scaled
+    // by the size of the requested object
     ret = NULL;
     params->vtime_last_req_in_ghost = cache->n_req;
     // cache miss, but hit on thost
@@ -255,7 +257,8 @@ static cache_obj_t *ARC_find(cache_t *cache, const request_t *req,
       // case II: x in L1_ghost
       DEBUG_ASSERT(params->L1_ghost_size >= 1);
       double delta =
-          MAX((double)params->L2_ghost_size / params->L1_ghost_size, 1);
+          MAX((double)params->L2_ghost_size / params->L1_ghost_size, 1) *
+          (obj->obj_size + cache->obj_md_size);
       params->p = MIN(params->p + delta, cache->cache_size);
       params->L1_ghost_size -= obj->obj_size + cache->obj_md_size;
       remove_obj_from_list(&params->L1_ghost_head, &params->L1_ghost_tail, obj);
@@ -264,7 +267,8 @@ static cache_obj_t *ARC_find(cache_t *cache, const request_t *req,
       // case III: x in L2_ghost
       DEBUG_ASSERT(params->L2_ghost_size >= 1);
       double delta =
-          MAX((double)params->L1_ghost_size / params->L2_ghost_size, 1);
+          MAX((double)params->L1_ghost_size / params->L2_ghost_size, 1) *
+          (obj->obj_size + cache->obj_md_size);
       params->p = MAX(params->p - delta, 0);
       params->L2_ghost_size -= obj->obj_size + cache->obj_md_size;
       remove_obj_from_list(&params->L2_ghost_head, &params->L2_ghost_tail, obj);
