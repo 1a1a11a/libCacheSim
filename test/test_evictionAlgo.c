@@ -25,9 +25,9 @@ static const cache_test_data_t test_data_truth[] = {
      .hashpower = 20,
      .req_cnt_true = 113872,
      .req_byte_true = 4368040448,
-     .miss_cnt_true = {90252, 85861, 78168, 74297, 67381, 65685, 64439, 64772},
-     .miss_byte_true = {4068098560, 3821026816, 3525644800, 3296890368,
-                        2868538880, 2771180032, 2699484672, 2712971264}},
+     .miss_cnt_true = {90508, 86391, 81011, 77387, 67254, 65685, 64439, 65719},
+     .miss_byte_true = {4078980096, 3863942144, 3614154752, 3395873280,
+                        2861431808, 2771180032, 2699484672, 2722894848}},
     {.cache_name = "Belady",
      .hashpower = 20,
      .req_cnt_true = 113872,
@@ -328,6 +328,36 @@ static void test_cache_algorithm(gconstpointer user_data,
 // Individual test functions (ordered alphabetically)
 static void test_ARC(gconstpointer user_data) {
   test_cache_algorithm(user_data, &test_data_truth[0]);
+}
+
+static void test_ARC_ghost_hit_size(void) {
+  const obj_id_t ids[] = {1, 1, 2, 3, 4, 2, 3};
+  const int64_t sizes[] = {1, 1000};
+  for (size_t i = 0; i < G_N_ELEMENTS(sizes); i++) {
+    common_cache_params_t cc_params = {.cache_size = 3 * sizes[i],
+                                       .hashpower = 8};
+    cache_t *cache = ARC_init(cc_params, NULL);
+    request_t *req = new_request();
+    req->obj_size = sizes[i];
+
+    // The L1 ghost hits on 2 and 3 raise p to two objects. The second
+    // evicts 1 from L2 instead of 4 from L1.
+    for (size_t j = 0; j < G_N_ELEMENTS(ids); j++) {
+      req->obj_id = ids[j];
+      g_assert_true(cache->get(cache, req) == (j == 1));
+    }
+    req->obj_id = 4;
+    g_assert_nonnull(cache->find(cache, req, false));
+
+    // The L2 ghost hit on 1 lowers p to one object. L1 loses the tie.
+    req->obj_id = 1;
+    g_assert_false(cache->get(cache, req));
+    req->obj_id = 4;
+    g_assert_null(cache->find(cache, req, false));
+
+    free_request(req);
+    cache->cache_free(cache);
+  }
 }
 
 static void test_Belady(gconstpointer user_data) {
@@ -881,6 +911,8 @@ int main(int argc, char *argv[]) {
 
   // Test registrations (ordered alphabetically)
   g_test_add_data_func("/libCacheSim/cacheAlgo_ARC", reader, test_ARC);
+  g_test_add_func("/libCacheSim/cacheAlgo_ARC_ghost_hit_size",
+                  test_ARC_ghost_hit_size);
   g_test_add_data_func("/libCacheSim/cacheAlgo_Cacheus", reader, test_Cacheus);
   g_test_add_data_func("/libCacheSim/cacheAlgo_CAR", reader, test_CAR);
   g_test_add_data_func("/libCacheSim/cacheAlgo_Clock", reader, test_Clock);
