@@ -225,6 +225,16 @@ for case in -1:5 0:5 1:3 2:2; do
 	done
 done
 
+# A request stamped before the last periodic report must not print another one.
+for case in 0:2 1:1; do
+	reports=$("${BIN_DIR}/cachesim" step-back.csv csv lru 100 \
+		-t "time-col=1, obj-id-col=2, obj-size-col=3, obj-id-is-num=true" \
+		--hashpower=8 "--warmup-sec=${case%:*}" \
+		"--report-interval=${case#*:}" 2>&1 | grep -c " hour: ")
+	_report $((reports != 1)) \
+		"cachesim --warmup-sec=${case%:*} --report-interval=${case#*:} prints one report, got ${reports}"
+done
+
 # Zero has historically disabled sampling; keep it alongside valid fractions.
 for value in 0 0.5 5e-1 1 4.656612875245797e-10 4.656612875245798e-10; do
 	expect_ok "cachesim accepts --sample-ratio=${value}" \
