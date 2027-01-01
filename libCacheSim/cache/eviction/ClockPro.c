@@ -10,16 +10,22 @@
 //
 //    Size	      This Implementation	PyClockPro
 //   ======	    =======================	==========
-//    4897	            0.7808	          0.7420
-//    9794	            0.7220	          0.7076
-//    14692	            0.6810	          0.6214
-//    19589	            0.6407	          0.5848
-//    24487	            0.6021	          0.5654
-//    29384	            0.5609	          0.5653
-//    34281	            0.5646	          0.5646
-//    39179	            0.5045	          0.5049
-//    44076	            0.4302	          0.4302
+//    4897	            0.7658	          0.7420
+//    9794	            0.6860	          0.7076
+//    14692	            0.6128	          0.6214
+//    19589	            0.5328	          0.5848
+//    24487	            0.4770	          0.5654
+//    29384	            0.4619	          0.5653
+//    34281	            0.4481	          0.5646
+//    39179	            0.4453	          0.5049
+//    44076	            0.4308	          0.4302
 //    48974	            0.4301	          0.4301
+//
+// Test periods follow Section 4 of the paper. A cold page gets one when it
+// enters the clock, and it ends when HAND_hot or HAND_test passes the page; the
+// cold target shrinks then, unless the page had been accessed again. A
+// referenced cold page turns hot only during its test period, otherwise it just
+// moves to the list head.
 //
 // one thing to note is the difference in the clock hand movement (this
 // implementation vs PyClockPro) this implementation checks the object pointed
@@ -79,6 +85,9 @@ static void ClockPro_promote(cache_t *cache, cache_obj_t *obj);
 static void ClockPro_run_test(cache_t *cache);
 static void ClockPro_run_cold(cache_t *cache);
 static void ClockPro_run_hot(cache_t *cache);
+static void ClockPro_end_test_period(cache_t *cache, cache_obj_t *obj);
+static void ClockPro_unlink(ClockPro_params_t *params, cache_obj_t *obj);
+static void ClockPro_move_to_head(ClockPro_params_t *params, cache_obj_t *obj);
 
 // ***********************************************************************
 // ****                                                               ****
@@ -261,6 +270,7 @@ static cache_obj_t *ClockPro_insert(cache_t *cache, const request_t *req) {
   cache_obj_t *obj = cache_insert_base(cache, req);
   obj->clockpro.referenced = params->init_ref;
   obj->clockpro.status = CLOCKPRO_COLD;
+  obj->clockpro.in_test = true;  // a page's test period starts when it enters
 
   if (params->hand_hot == NULL) {  // Initial insertion
     prepend_obj_to_head(&params->hand_hot, &params->hand_hot, obj);
@@ -296,46 +306,18 @@ static void ClockPro_evict(cache_t *cache, const request_t *req) {
     return;  // nothing has ever been inserted; there is no clock to turn
   }
 
-  // One ClockPro_run_cold() is one tick of the cold hand, and a tick frees a
-  // page only when it lands on an unreferenced cold one -- otherwise it just
-  // advances the hand (or promotes). cache_get_base() hides that behind its own
-  // `while (occupied + size > cache_size) evict()` retry loop, but a caller
-  // that frees space up front and expects evict() to free a page sees a no-op
-  // and gives up. Tick until a page actually goes, which is exactly the
-  // sequence cache_get_base() would have driven, so its result is unchanged.
-  // (A run that terminated before never needed the lap guards below -- for it,
-  // cache_get_base() would have spun on evict() forever.)
+  // One ClockPro_run_cold() is one tick of the cold hand, and a tick does not
+  // always free a page (it may only advance the hand, promote a page or move it
+  // to the head), so tick until one is freed. If no resident page is cold,
+  // HAND_hot has to turn a hot page into a cold one first.
   const int64_t occupied_before = cache->occupied_byte;
   while (cache->occupied_byte == occupied_before) {
-    // A lap of the cold hand. None of its non-freeing paths removes an object,
-    // so `start` stays valid and the hand advances one page per tick; coming
-    // back round to `start` means no page on the clock is evictable right now.
-    const cache_obj_t *start = params->hand_cold;
-    bool lapped = false;
-    while (cache->occupied_byte == occupied_before && !lapped) {
+    if (params->mem_cold > 0) {
       ClockPro_run_cold(cache);
-      lapped = (params->hand_cold == start);
-    }
-    if (cache->occupied_byte != occupied_before) break;
-
-    // The lap found nothing: the resident set is all hot, so the cold hand has
-    // nothing it is allowed to evict. Turn the hot hand to demote one page to
-    // cold and try again -- ClockPro's own way of refilling the cold list.
-    // cache_get_base() cannot reach this: it only evicts while the cache is
-    // full, and promote() caps mem_hot at cache_size - mem_cold_max, so a full
-    // cache always leaves mem_cold >= mem_cold_max pages on the cold hand.
-    if (params->mem_hot <= 0) break;
-    const cache_obj_t *hot_start = params->hand_hot;
-    const int64_t hot_before = params->mem_hot;
-    bool hot_lapped = false;
-    while (params->mem_hot == hot_before &&
-           cache->occupied_byte == occupied_before && !hot_lapped) {
+    } else if (params->mem_hot > 0) {
       ClockPro_run_hot(cache);
-      hot_lapped = (params->hand_hot == hot_start);
-    }
-    if (params->mem_hot == hot_before &&
-        cache->occupied_byte == occupied_before) {
-      break;  // nothing could be demoted either; give up rather than spin
+    } else {
+      break;  // nothing is resident
     }
   }
 }
@@ -359,7 +341,6 @@ static void ClockPro_remove_obj(cache_t *cache, cache_obj_t *obj) {
   ClockPro_params_t *params = (ClockPro_params_t *)cache->eviction_params;
 
   DEBUG_ASSERT(obj != NULL);
-  cache_obj_t *hand_hot_prev = params->hand_hot->queue.prev;
 
   if (obj->clockpro.status == CLOCKPRO_TEST) {
     params->mem_test -= obj->obj_size;
@@ -369,25 +350,7 @@ static void ClockPro_remove_obj(cache_t *cache, cache_obj_t *obj) {
     params->mem_hot -= obj->obj_size;
   }
 
-  if (obj->queue.next == obj) {  // the only page: the clock becomes empty
-    params->hand_hot = NULL;
-    params->hand_cold = NULL;
-    params->hand_test = NULL;
-    cache_remove_obj_base(cache, obj, true);
-    return;
-  }
-
-  if (params->hand_test == obj) {
-    params->hand_test = obj->queue.next;
-  }
-  if (params->hand_cold == obj) {
-    params->hand_cold = obj->queue.next;
-  }
-  if (params->hand_hot == obj) {
-    params->hand_hot = obj->queue.next;
-  }
-
-  remove_obj_from_list(&params->hand_hot, &hand_hot_prev, obj);
+  ClockPro_unlink(params, obj);
   cache_remove_obj_base(cache, obj, true);
 }
 
@@ -415,38 +378,77 @@ static bool ClockPro_remove(cache_t *cache, obj_id_t obj_id) {
   return true;
 }
 
-/* Move the test hand one step. Ending a test period only lowers the cold
- * target; pages leave the cache through ClockPro_evict(), when room is needed.
- * Evicting from here would free the page ClockPro_run_cold() is holding. */
-static void ClockPro_run_test(cache_t *cache) {
-  ClockPro_params_t *params = (ClockPro_params_t *)cache->eviction_params;
-  cache_obj_t *obj = params->hand_test;
-
-  if (obj->clockpro.status != CLOCKPRO_TEST) {
-    params->hand_test = obj->queue.next;
+/* Take a page off the clock, moving any hand that is on it one step on. */
+static void ClockPro_unlink(ClockPro_params_t *params, cache_obj_t *obj) {
+  if (obj->queue.next == obj) {  // the only page: the clock becomes empty
+    params->hand_hot = NULL;
+    params->hand_cold = NULL;
+    params->hand_test = NULL;
     return;
   }
 
-  params->mem_test -= obj->obj_size;
+  if (params->hand_hot == obj) params->hand_hot = obj->queue.next;
+  if (params->hand_cold == obj) params->hand_cold = obj->queue.next;
+  if (params->hand_test == obj) params->hand_test = obj->queue.next;
 
-  if (params->mem_cold_max > obj->obj_size) {
+  obj->queue.prev->queue.next = obj->queue.next;
+  obj->queue.next->queue.prev = obj->queue.prev;
+}
+
+/* Move a page to the list head, the newest position: just behind HAND_hot. */
+static void ClockPro_move_to_head(ClockPro_params_t *params, cache_obj_t *obj) {
+  if (obj->queue.next == obj) {  // a one-page clock has nothing to rotate
+    return;
+  }
+
+  ClockPro_unlink(params, obj);
+
+  cache_obj_t *hot = params->hand_hot;
+  obj->queue.next = hot;
+  obj->queue.prev = hot->queue.prev;
+  hot->queue.prev->queue.next = obj;
+  hot->queue.prev = obj;
+}
+
+/* End the test period of a page, if it has one. The page was not accessed again
+ * in time, so the cold target goes down. A non-resident page also leaves the
+ * clock; a resident one stays as an ordinary cold page. */
+static void ClockPro_end_test_period(cache_t *cache, cache_obj_t *obj) {
+  ClockPro_params_t *params = (ClockPro_params_t *)cache->eviction_params;
+
+  if (obj->clockpro.status != CLOCKPRO_TEST) {
+    if (obj->clockpro.status != CLOCKPRO_COLD || !obj->clockpro.in_test) {
+      return;  // no test period to end
+    }
+    obj->clockpro.in_test = false;
+    if (obj->clockpro.referenced) {
+      return;  // it was accessed again, so this does not count against cold
+    }
+  }
+
+  if (params->mem_cold_max > (int64_t)obj->obj_size) {
     params->mem_cold_max -= obj->obj_size;
   } else {
     params->mem_cold_max = 0;
   }
 
-  if (params->hand_hot == obj) {
-    params->hand_hot = obj->queue.next;
+  if (obj->clockpro.status == CLOCKPRO_TEST) {
+    params->mem_test -= obj->obj_size;
+    ClockPro_unlink(params, obj);
+    hashtable_delete(params->ht_test, obj);
   }
-  if (params->hand_cold == obj) {
-    params->hand_cold = obj->queue.next;
-  }
-
-  cache_obj_t *hand_test_prev = params->hand_test->queue.prev;
-  remove_obj_from_list(&params->hand_test, &hand_test_prev, obj);
-  hashtable_delete(params->ht_test, obj);
 }
 
+/* One step of HAND_test. */
+static void ClockPro_run_test(cache_t *cache) {
+  ClockPro_params_t *params = (ClockPro_params_t *)cache->eviction_params;
+  cache_obj_t *obj = params->hand_test;
+
+  params->hand_test = obj->queue.next;
+  ClockPro_end_test_period(cache, obj);
+}
+
+/* One step of HAND_cold. */
 static void ClockPro_run_cold(cache_t *cache) {
   ClockPro_params_t *params = (ClockPro_params_t *)cache->eviction_params;
   cache_obj_t *obj = params->hand_cold;
@@ -457,14 +459,28 @@ static void ClockPro_run_cold(cache_t *cache) {
   }
 
   if (obj->clockpro.referenced) {
-    ClockPro_promote(cache, obj);
+    if (obj->clockpro.in_test) {  // accessed in its test period: turn hot
+      ClockPro_promote(cache, obj);
+    } else {  // too late for that: stays cold and gets another round
+      obj->clockpro.referenced = false;
+      ClockPro_move_to_head(params, obj);
+    }
     return;
   }
 
   params->mem_cold -= obj->obj_size;
 
-  while (params->mem_test + obj->obj_size > cache->cache_size) {
+  // Keep the non-resident pages within one cache size. HAND_test can reach this
+  // page as well, which ends its test period.
+  while (obj->clockpro.in_test &&
+         params->mem_test + obj->obj_size > cache->cache_size) {
     ClockPro_run_test(cache);
+  }
+
+  if (!obj->clockpro.in_test) {  // nothing to remember about it
+    ClockPro_unlink(params, obj);
+    cache_evict_base(cache, obj, true);
+    return;
   }
 
   request_t req;
@@ -472,19 +488,20 @@ static void ClockPro_run_cold(cache_t *cache) {
   cache_obj_t *demoted_obj = hashtable_insert(params->ht_test, &req);
   demoted_obj->clockpro.referenced = params->init_ref;
   demoted_obj->clockpro.status = CLOCKPRO_TEST;
+  demoted_obj->clockpro.in_test = true;
 
   params->mem_test += obj->obj_size;
 
-  // the test entry takes over the page's place on the clock
+  // the non-resident entry takes over the page's place on the clock
   if (obj->queue.next == obj) {  // the only page: link the entry to itself
     demoted_obj->queue.next = demoted_obj;
     demoted_obj->queue.prev = demoted_obj;
   } else {
-    demoted_obj->queue.next = params->hand_cold->queue.next;
-    demoted_obj->queue.prev = params->hand_cold->queue.prev;
+    demoted_obj->queue.next = obj->queue.next;
+    demoted_obj->queue.prev = obj->queue.prev;
 
-    params->hand_cold->queue.next->queue.prev = demoted_obj;
-    params->hand_cold->queue.prev->queue.next = demoted_obj;
+    obj->queue.next->queue.prev = demoted_obj;
+    obj->queue.prev->queue.next = demoted_obj;
   }
 
   if (params->hand_hot == obj) {
@@ -498,24 +515,28 @@ static void ClockPro_run_cold(cache_t *cache) {
   params->hand_cold = demoted_obj->queue.next;
 }
 
+/* Turn HAND_hot until it has passed a hot page that it turns cold or whose
+ * reference bit it clears; test periods end for the cold pages it passes. */
 static void ClockPro_run_hot(cache_t *cache) {
   ClockPro_params_t *params = (ClockPro_params_t *)cache->eviction_params;
   cache_obj_t *obj = params->hand_hot;
 
+  params->hand_hot = obj->queue.next;
+
   if (obj->clockpro.status != CLOCKPRO_HOT) {
-    params->hand_hot = obj->queue.next;
+    ClockPro_end_test_period(cache, obj);
     return;
   }
 
   if (obj->clockpro.referenced) {
     obj->clockpro.referenced = false;
-    params->hand_hot = obj->queue.next;
     return;
   }
 
   // A demoted page stays resident, so nothing has to be evicted here
   obj->clockpro.status = CLOCKPRO_COLD;
   obj->clockpro.referenced = params->init_ref;
+  obj->clockpro.in_test = false;
 
   if (params->hand_cold == obj) {
     params->hand_cold = obj->queue.next;
@@ -523,32 +544,39 @@ static void ClockPro_run_hot(cache_t *cache) {
   if (params->hand_test == obj) {
     params->hand_test = obj->queue.next;
   }
-
-  params->hand_hot = obj->queue.next;
 
   params->mem_hot -= obj->obj_size;
   params->mem_cold += obj->obj_size;
+
+  // HAND_hot stops at the next hot page
+  while (params->mem_hot > 0 &&
+         params->hand_hot->clockpro.status != CLOCKPRO_HOT) {
+    obj = params->hand_hot;
+    params->hand_hot = obj->queue.next;
+    ClockPro_end_test_period(cache, obj);
+  }
 }
 
+/* A page was accessed during its test period: it becomes a hot page. */
 static void ClockPro_promote(cache_t *cache, cache_obj_t *obj) {
   ClockPro_params_t *params = (ClockPro_params_t *)cache->eviction_params;
 
-  if (obj->clockpro.status == CLOCKPRO_TEST) {
-    if (params->mem_cold_max + (int64_t)obj->obj_size > cache->cache_size) {
-      params->mem_cold_max = cache->cache_size;
-    } else {
-      params->mem_cold_max += (int64_t)obj->obj_size;
-    }
+  // such an access says that cold pages deserve more room
+  if (params->mem_cold_max + (int64_t)obj->obj_size > cache->cache_size) {
+    params->mem_cold_max = cache->cache_size;
+  } else {
+    params->mem_cold_max += (int64_t)obj->obj_size;
   }
 
-  // Step the cold and test hands off `obj` before making room, not after.
-  // ClockPro_run_hot() below can re-enter ClockPro_run_cold(), which reads
-  // hand_cold; while the hand still pointed at `obj` -- a referenced cold page
-  // -- that re-entry called ClockPro_promote(obj) again, and the same three
-  // frames recursed until the stack ran out. Moving the two hands first makes
-  // the re-entry look at the next page instead. Any run that terminated before
-  // is unaffected: it either never re-entered run_cold() from here, or it did
-  // and then overflowed the stack.
+  // Until it is hot the page counts as an ordinary cold page, and the cold and
+  // test hands step off it, so that making room below cannot come back to it.
+  if (obj->clockpro.status == CLOCKPRO_TEST) {
+    params->mem_test -= obj->obj_size;
+    params->mem_cold += obj->obj_size;
+  }
+  obj->clockpro.status = CLOCKPRO_COLD;
+  obj->clockpro.in_test = false;
+
   if (params->hand_cold == obj) {
     params->hand_cold = obj->queue.next;
   }
@@ -556,40 +584,19 @@ static void ClockPro_promote(cache_t *cache, cache_obj_t *obj) {
     params->hand_test = obj->queue.next;
   }
 
-  // Make room in the hot list. `mem_hot > 0` is a termination guard, not a
-  // policy change: when nothing is hot, every ClockPro_run_hot() call takes the
-  // "hand_hot is not pointing at a hot object" branch, which only advances the
-  // hand and cannot lower mem_hot any further -- so once mem_hot reaches 0 with
-  // the size condition still unsatisfied, the loop can never exit on its own.
-  // That state is reachable whenever the hot budget (cache_size - mem_cold_max)
-  // is smaller than obj_size, in particular right after startup, where
-  // mem_cold_max == cache_size makes the budget 0 and the condition
-  // unsatisfiable for any object. Any execution that terminated before still
-  // takes exactly the same path, because it never reached mem_hot == 0 here.
+  // Make room in the hot list. `mem_hot > 0` ends the loop when the hot budget
+  // (cache_size - mem_cold_max) is smaller than the object itself.
   while ((params->mem_hot + obj->obj_size) >
              (cache->cache_size - params->mem_cold_max) &&
          params->mem_hot > 0) {
     ClockPro_run_hot(cache);
   }
 
-  clockpro_status_e old_status = obj->clockpro.status;
   obj->clockpro.status = CLOCKPRO_HOT;
   obj->clockpro.referenced = params->init_ref;
-  if (obj->queue.next != obj) {  // a one-page clock has nothing to rotate
-    cache_obj_t *hand_hot_next = params->hand_hot->queue.next;
-    move_obj_to_tail(&hand_hot_next, &params->hand_hot, obj);
-    obj->queue.next = hand_hot_next;
-    hand_hot_next->queue.prev = obj;
+  ClockPro_move_to_head(params, obj);
 
-    params->hand_hot = obj->queue.next;
-  }
-
-  if (old_status == CLOCKPRO_COLD) {
-    params->mem_cold -= obj->obj_size;
-  } else if (old_status == CLOCKPRO_TEST) {
-    params->mem_test -= obj->obj_size;
-  }
-
+  params->mem_cold -= obj->obj_size;
   params->mem_hot += obj->obj_size;
 }
 
