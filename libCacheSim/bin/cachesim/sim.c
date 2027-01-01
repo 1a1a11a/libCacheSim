@@ -38,6 +38,7 @@ void simulate(reader_t *reader, cache_t *cache, int report_interval,
   generate_cache_name(cache, detailed_cache_name, 256);
 
   double start_time = -1;
+  bool warmup_done = false;
   while (req->valid) {
     if (print_head_req) {
       print_head_requests(req, req_cnt);
@@ -46,12 +47,13 @@ void simulate(reader_t *reader, cache_t *cache, int report_interval,
     req->clock_time -= start_ts;
     // Warmup ends for good at the first request at or after warmup_sec, as in
     // simulator.c. A later request may be stamped before the first one.
-    if (start_time < 0 && req->clock_time < warmup_sec) {
+    if (!warmup_done && req->clock_time < warmup_sec) {
       cache->get(cache, req);
       read_one_req(reader, req);
       continue;
     } else {
-      if (start_time < 0) {
+      if (!warmup_done) {
+        warmup_done = true;
         start_time = gettime();
       }
     }
@@ -64,7 +66,8 @@ void simulate(reader_t *reader, cache_t *cache, int report_interval,
       miss_byte += req->obj_size;
       miss_cost += req->obj_cost;
     }
-    if (req->clock_time - last_report_ts >= report_interval &&
+    if (req->clock_time > last_report_ts &&
+        req->clock_time - last_report_ts >= report_interval &&
         req->clock_time != 0) {
       INFO(
           "%s %s %.2lf hour: %lu requests, miss ratio %.4lf, interval miss "
