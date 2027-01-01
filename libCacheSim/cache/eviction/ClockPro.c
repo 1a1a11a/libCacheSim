@@ -62,6 +62,9 @@ typedef struct ClockPro_params {
   hashtable_t *ht_test;
 
   bool init_ref;
+
+  // The test entry of the page that evict() is making room for, if it has one
+  cache_obj_t *incoming_test;
 } ClockPro_params_t;
 
 static const char *DEFAULT_PARAMS = "init-ref=0,init-ratio-cold=1";
@@ -126,6 +129,7 @@ cache_t *ClockPro_init(const common_cache_params_t ccache_params,
   params->mem_cold = 0;
   params->mem_test = 0;
   params->mem_hot = 0;
+  params->incoming_test = NULL;
   params->mem_cold_max =
       cache->cache_size;  // default to the cache size (fallback)
   /* ht_test tracks objects in their test period. It is private to ClockPro,
@@ -306,6 +310,12 @@ static void ClockPro_evict(cache_t *cache, const request_t *req) {
     return;  // nothing has ever been inserted; there is no clock to turn
   }
 
+  // The page being made room for may still be in its test period. This access
+  // falls inside that period, so the hands must not end it before insert() has
+  // seen it.
+  params->incoming_test =
+      req != NULL ? hashtable_find_obj_id(params->ht_test, req->obj_id) : NULL;
+
   // One ClockPro_run_cold() is one tick of the cold hand, and a tick does not
   // always free a page (it may only advance the hand, promote a page or move it
   // to the head), so tick until one is freed. If no resident page is cold,
@@ -320,6 +330,8 @@ static void ClockPro_evict(cache_t *cache, const request_t *req) {
       break;  // nothing is resident
     }
   }
+
+  params->incoming_test = NULL;
 }
 
 /**
@@ -415,6 +427,10 @@ static void ClockPro_move_to_head(ClockPro_params_t *params, cache_obj_t *obj) {
  * clock; a resident one stays as an ordinary cold page. */
 static void ClockPro_end_test_period(cache_t *cache, cache_obj_t *obj) {
   ClockPro_params_t *params = (ClockPro_params_t *)cache->eviction_params;
+
+  if (obj == params->incoming_test) {
+    return;  // it is being accessed right now
+  }
 
   if (obj->clockpro.status != CLOCKPRO_TEST) {
     if (obj->clockpro.status != CLOCKPRO_COLD || !obj->clockpro.in_test) {

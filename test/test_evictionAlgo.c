@@ -67,8 +67,8 @@ static const cache_test_data_t test_data_truth[] = {
      .hashpower = 20,
      .req_cnt_true = 113872,
      .req_byte_true = 4368040448,
-     .miss_cnt_true = {91336, 83612, 78670, 75875, 73224, 65655, 61292, 57109},
-     .miss_byte_true = {4135731712, 3716337664, 3495518208, 3388144640,
+     .miss_cnt_true = {91338, 83612, 78672, 75878, 73224, 65655, 61292, 57109},
+     .miss_byte_true = {4135744000, 3716337664, 3495641088, 3388149248,
                         3159229952, 2724488704, 2478461952, 2356115456}},
     {.cache_name = "CR_LFU",
      .hashpower = 20,
@@ -401,6 +401,29 @@ static void test_ClockPro_one_object_cache(void) {
     g_assert_cmpint(cache->get_n_obj(cache), ==, 1);
     g_assert_nonnull(cache->find(cache, req, false));
   }
+
+  free_request(req);
+  cache->cache_free(cache);
+}
+
+// A page whose test entry is still on the clock is in its test period, so it
+// must come back hot, even if making room for it would otherwise end that
+// period. With two objects, admitting A again evicts E, which takes the test
+// entries over their limit, and A's entry is the oldest one.
+static void test_ClockPro_test_hit_during_eviction(void) {
+  common_cache_params_t cc_params = {.cache_size = 2, .hashpower = 8};
+  cache_t *cache = ClockPro_init(cc_params, NULL);
+  request_t *req = new_request();
+  req->obj_size = 1;
+
+  const obj_id_t ids[] = {1, 2, 5, 4, 1};  // A B E D A
+  for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+    req->obj_id = ids[i];
+    g_assert_false(cache->get(cache, req));
+  }
+  cache_obj_t *obj = cache->find(cache, req, false);
+  g_assert_nonnull(obj);
+  g_assert_cmpint(obj->clockpro.status, ==, CLOCKPRO_HOT);
 
   free_request(req);
   cache->cache_free(cache);
@@ -959,6 +982,8 @@ int main(int argc, char *argv[]) {
                   test_ClockPro_admits_when_full);
   g_test_add_func("/libCacheSim/cacheAlgo_ClockPro_one_object_cache",
                   test_ClockPro_one_object_cache);
+  g_test_add_func("/libCacheSim/cacheAlgo_ClockPro_test_hit_during_eviction",
+                  test_ClockPro_test_hit_during_eviction);
   g_test_add_func("/libCacheSim/cacheAlgo_MRU_evict_only_object",
                   test_MRU_evict_only_object);
   g_test_add_data_func("/libCacheSim/cacheAlgo_QDLP_FIFO", reader,
