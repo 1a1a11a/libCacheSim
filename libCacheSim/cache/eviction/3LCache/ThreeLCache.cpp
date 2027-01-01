@@ -181,7 +181,7 @@ void ThreeLCacheCache::admit(const SimpleRequest &req) {
 
   if (booster) {
     new_obj_size += req.size;
-    new_obj_keys.emplace_back(req.id);
+    new_objects.push_back({static_cast<uint64_t>(req.id), size});
   }
 }
 
@@ -262,7 +262,7 @@ int32_t ThreeLCacheCache::rank() {
         else if (sampling_lru > 1)
           sampling_lru--;
         if ((evcition_distribution[0] + evcition_distribution[2]) >
-            new_obj_keys.size())
+            new_objects.size())
           reserved_space++;
         else if (reserved_space > 1)
           reserved_space /= 2;
@@ -284,8 +284,16 @@ vector<int32_t> ThreeLCacheCache::quick_demotion() {
   vector<int32_t> sampled_objects;
   int i = 0, j = 0;
   while (new_obj_size > (uint64_t)(_currentSize * reserved_space / 100) &&
-         j < (int)(sample_rate * 1.5) && (size_t)i < new_obj_keys.size()) {
-    auto it = key_map.find(new_obj_keys[i])->second;
+         j < (int)(sample_rate * 1.5) && (size_t)i < new_objects.size()) {
+    const auto &obj = new_objects[i++];
+    auto entry = key_map.find(obj.key);
+    if (entry == key_map.end()) {
+      // When the history window fills, erase_out_cache() can remove the
+      // ghost metadata before we consume this admission.
+      new_obj_size -= obj.admission_size;
+      continue;
+    }
+    const auto &it = entry->second;
     if (it.list_idx == 0) {
       new_obj_size -= in_cache.metas[it.list_pos]._size;
       sampled_objects.emplace_back(it.list_pos);
@@ -294,10 +302,9 @@ vector<int32_t> ThreeLCacheCache::quick_demotion() {
       new_obj_size -=
           out_cache.metas[it.list_pos - out_cache.front_index]._size;
     }
-    i++;
   }
-  new_obj_keys.erase(new_obj_keys.begin(), new_obj_keys.begin() + i);
-  if (new_obj_keys.size() == 0) new_obj_size = 0;
+  new_objects.erase(new_objects.begin(), new_objects.begin() + i);
+  if (new_objects.size() == 0) new_obj_size = 0;
   return sampled_objects;
 }
 
