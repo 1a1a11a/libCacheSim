@@ -2,8 +2,10 @@
 
 #include "cache/eviction/3LCache/ThreeLCache.hpp"
 
+enum class GhostCase { Present, ExpiredAtHead, ExpiredAfterResident };
+
 // Expiring a ghost must not change which residents are sampled (issue #338).
-static void check_quick_demotion(bool expire) {
+static void check_quick_demotion(GhostCase ghost) {
   ThreeLCache::ThreeLCacheCache cache{};
   cache._currentSize = 100;
   cache.reserved_space = 2;
@@ -18,7 +20,12 @@ static void check_quick_demotion(bool expire) {
   cache.new_objects = {{1, 5}, {2, 1}, {3, 2}};
   cache.new_obj_size = 8;
 
-  if (expire) {
+  if (ghost == GhostCase::ExpiredAfterResident) {
+    // Sample key 2 first, then consume the expired entry to reach 2 bytes.
+    cache.new_objects = {{2, 1}, {1, 5}, {3, 2}};
+  }
+
+  if (ghost != GhostCase::Present) {
     // Fill the history window so the oldest ghost is discarded.
     for (int key = 5; key <= 8; ++key) {
       cache.key_map[key] = {1, key - 4};
@@ -36,8 +43,25 @@ static void check_quick_demotion(bool expire) {
   g_assert_cmpuint(cache.new_obj_size, ==, 2);
 }
 
+static void check_all_ghosts_expired() {
+  ThreeLCache::ThreeLCacheCache cache{};
+  cache._currentSize = 100;
+  cache.reserved_space = 2;
+  // Both keys have left key_map. The last entry alone exceeds the 2-byte
+  // reserve, so quick_demotion must consume the entire queue.
+  cache.new_objects = {{1, 5}, {2, 3}};
+  cache.new_obj_size = 8;
+
+  const auto sampled = cache.quick_demotion();
+  g_assert_true(sampled.empty());
+  g_assert_true(cache.new_objects.empty());
+  g_assert_cmpuint(cache.new_obj_size, ==, 0);
+}
+
 int main() {
-  check_quick_demotion(false);
-  check_quick_demotion(true);
+  check_quick_demotion(GhostCase::Present);
+  check_quick_demotion(GhostCase::ExpiredAtHead);
+  check_quick_demotion(GhostCase::ExpiredAfterResident);
+  check_all_ghosts_expired();
   return 0;
 }

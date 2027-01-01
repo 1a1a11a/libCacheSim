@@ -269,7 +269,10 @@ class ThreeLCacheCache : public webcachesim::Cache {
     uint64_t admission_size;
   };
   vector<NewObjectEntry> new_objects;
-  // the size of the new object
+  // Bytes charged to pending admissions in new_objects. admit() adds the
+  // request size. quick_demotion() deducts the resident or ghost size when
+  // consuming each entry, falling back to admission_size if metadata expired.
+  // An empty queue carries no charge.
   uint64_t new_obj_size = 0;
   // the number of the eviction object
   int evict_nums = 0;
