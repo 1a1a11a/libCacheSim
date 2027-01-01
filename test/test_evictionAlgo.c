@@ -354,6 +354,58 @@ static void test_ClockPro(gconstpointer user_data) {
   test_cache_algorithm(user_data, &test_data_truth[6]);
 }
 
+// can_insert() used to require the object to fit in the cold budget, so a full
+// cache never evicted and never admitted anything again. Four pages fill the
+// cache, then one new page is requested over and over: only its first request
+// may miss.
+static void test_ClockPro_admits_when_full(void) {
+  common_cache_params_t cc_params = {.cache_size = 4, .hashpower = 8};
+  cache_t *cache = ClockPro_init(cc_params, NULL);
+  request_t *req = new_request();
+  req->obj_size = 1;
+
+  for (obj_id_t id = 1; id <= 4; id++) {
+    req->obj_id = id;
+    g_assert_false(cache->get(cache, req));
+  }
+
+  req->obj_id = 5;
+  g_assert_false(cache->get(cache, req));
+  for (int i = 1; i < 20; i++) {
+    g_assert_true(cache->get(cache, req));
+  }
+  g_assert_cmpint(cache->get_n_obj(cache), ==, 4);
+
+  free_request(req);
+  cache->cache_free(cache);
+}
+
+// In a one-object cache a page can be its own neighbour on the clock, both when
+// its test entry takes its place and when it is removed.
+static void test_ClockPro_one_object_cache(void) {
+  common_cache_params_t cc_params = {.cache_size = 1, .hashpower = 8};
+  cache_t *cache = ClockPro_init(cc_params, NULL);
+  request_t *req = new_request();
+  req->obj_size = 1;
+
+  // remove the only page on the clock, then keep using the cache
+  req->obj_id = 1;
+  g_assert_false(cache->get(cache, req));
+  g_assert_true(cache->remove(cache, 1));
+  g_assert_cmpint(cache->get_n_obj(cache), ==, 0);
+
+  const obj_id_t ids[] = {1, 2, 3, 1, 1, 4};
+  for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+    req->obj_id = ids[i];
+    cache->get(cache, req);
+    g_assert_cmpint(cache->get_n_obj(cache), ==, 1);
+    g_assert_nonnull(cache->find(cache, req, false));
+  }
+
+  free_request(req);
+  cache->cache_free(cache);
+}
+
 static void test_CR_LFU(gconstpointer user_data) {
   test_cache_algorithm(user_data, &test_data_truth[7]);
 }
@@ -903,6 +955,10 @@ int main(int argc, char *argv[]) {
   g_test_add_data_func("/libCacheSim/cacheAlgo_Merlin", reader, test_Merlin);
   g_test_add_data_func("/libCacheSim/cacheAlgo_MQ", reader, test_MQ);
   g_test_add_data_func("/libCacheSim/cacheAlgo_MRU", reader, test_MRU);
+  g_test_add_func("/libCacheSim/cacheAlgo_ClockPro_admits_when_full",
+                  test_ClockPro_admits_when_full);
+  g_test_add_func("/libCacheSim/cacheAlgo_ClockPro_one_object_cache",
+                  test_ClockPro_one_object_cache);
   g_test_add_func("/libCacheSim/cacheAlgo_MRU_evict_only_object",
                   test_MRU_evict_only_object);
   g_test_add_data_func("/libCacheSim/cacheAlgo_QDLP_FIFO", reader,
