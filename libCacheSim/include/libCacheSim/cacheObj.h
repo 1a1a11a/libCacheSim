@@ -32,6 +32,7 @@ typedef enum { CLOCKPRO_TEST, CLOCKPRO_COLD, CLOCKPRO_HOT } clockpro_status_e;
 typedef struct {
   clockpro_status_e status;
   bool referenced;
+  bool in_test;  // a resident cold page that is still in its test period
 } ClockPro_obj_metadata_t;
 
 typedef struct {
