@@ -249,12 +249,14 @@ static cache_obj_t *ARC_find(cache_t *cache, const request_t *req,
     // ghost hit
     ret = NULL;
     params->vtime_last_req_in_ghost = cache->n_req;
-    // cache miss, but hit on thost
+    // p is in bytes, so scale the ghost ratio by the incoming footprint.
+    const double incoming_size = (double)req->obj_size + cache->obj_md_size;
     if (obj->ARC.lru_id == 1) {
       params->curr_obj_in_L1_ghost = true;
       // case II: x in L1_ghost
       DEBUG_ASSERT(params->L1_ghost_size >= 1);
       double delta =
+          incoming_size *
           MAX((double)params->L2_ghost_size / params->L1_ghost_size, 1);
       params->p = MIN(params->p + delta, cache->cache_size);
       params->L1_ghost_size -= obj->obj_size + cache->obj_md_size;
@@ -264,6 +266,7 @@ static cache_obj_t *ARC_find(cache_t *cache, const request_t *req,
       // case III: x in L2_ghost
       DEBUG_ASSERT(params->L2_ghost_size >= 1);
       double delta =
+          incoming_size *
           MAX((double)params->L1_ghost_size / params->L2_ghost_size, 1);
       params->p = MAX(params->p - delta, 0);
       params->L2_ghost_size -= obj->obj_size + cache->obj_md_size;
