@@ -369,6 +369,14 @@ static void ClockPro_remove_obj(cache_t *cache, cache_obj_t *obj) {
     params->mem_hot -= obj->obj_size;
   }
 
+  if (obj->queue.next == obj) {  // the only page: the clock becomes empty
+    params->hand_hot = NULL;
+    params->hand_cold = NULL;
+    params->hand_test = NULL;
+    cache_remove_obj_base(cache, obj, true);
+    return;
+  }
+
   if (params->hand_test == obj) {
     params->hand_test = obj->queue.next;
   }
