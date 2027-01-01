@@ -429,6 +429,110 @@ static void test_ClockPro_test_hit_during_eviction(void) {
   cache->cache_free(cache);
 }
 
+// With objects of different sizes, one admission can evict several pages and
+// trim several test entries. After every request the clock must still add up:
+// its resident pages are exactly the occupied space, and neither they nor the
+// test entries are larger than the cache.
+static void test_ClockPro_variable_sizes(void) {
+  common_cache_params_t cc_params = {.cache_size = 100, .hashpower = 8};
+  cache_t *cache = ClockPro_init(cc_params, NULL);
+  request_t *req = new_request();
+
+  uint32_t x = 1;  // a small fixed pseudo-random sequence
+  for (int i = 0; i < 5000; i++) {
+    x = x * 1103515245u + 12345u;
+    req->obj_id = 1 + (x >> 16) % 30;
+    req->obj_size = 1 + (req->obj_id * 13) % 40;  // 1..40, fixed per object
+    cache->get(cache, req);
+
+    const cache_obj_t *start = cache->find(cache, req, false);
+    g_assert_nonnull(start);
+    int64_t resident = 0, test = 0;
+    const cache_obj_t *obj = start;
+    do {
+      if (obj->clockpro.status == CLOCKPRO_TEST) {
+        test += obj->obj_size;
+      } else {
+        resident += obj->obj_size;
+      }
+      obj = obj->queue.next;
+    } while (obj != start);
+
+    g_assert_cmpint(resident, ==, cache->get_occupied_byte(cache));
+    g_assert_cmpint(resident, <=, cc_params.cache_size);
+    g_assert_cmpint(test, <=, cc_params.cache_size);
+  }
+
+  free_request(req);
+  cache->cache_free(cache);
+}
+
+static const cache_obj_t *_clockpro_request(cache_t *cache, request_t *req,
+                                            char page) {
+  req->obj_id = page - 'A' + 1;
+  cache->get(cache, req);
+  return cache->find(cache, req, false);
+}
+
+static const cache_obj_t *_clockpro_peek(cache_t *cache, request_t *req,
+                                         char page) {
+  req->obj_id = page - 'A' + 1;
+  return cache->find(cache, req, false);
+}
+
+// A resident cold page whose test period ends before it is accessed again stays
+// cold, and leaves no test entry behind when it is evicted.
+static void test_ClockPro_test_period_ends_unreferenced(void) {
+  common_cache_params_t cc_params = {.cache_size = 3, .hashpower = 8};
+  cache_t *cache = ClockPro_init(cc_params, NULL);
+  request_t *req = new_request();
+  req->obj_size = 1;
+
+  for (const char *page = "DBAFBD"; *page != '\0'; page++) {
+    _clockpro_request(cache, req, *page);
+  }
+  const cache_obj_t *f = _clockpro_peek(cache, req, 'F');
+  g_assert_nonnull(f);
+  g_assert_cmpint(f->clockpro.status, ==, CLOCKPRO_COLD);
+  g_assert_false(f->clockpro.in_test);
+  g_assert_false(f->clockpro.referenced);
+
+  _clockpro_request(cache, req, 'G');  // evicts F
+  g_assert_null(_clockpro_peek(cache, req, 'F'));
+  f = _clockpro_request(cache, req, 'F');  // no test entry, so cold again
+  g_assert_cmpint(f->clockpro.status, ==, CLOCKPRO_COLD);
+
+  free_request(req);
+  cache->cache_free(cache);
+}
+
+// If it was accessed but its period ends before HAND_cold gets to it, it is not
+// promoted: HAND_cold clears the reference bit and leaves it cold.
+static void test_ClockPro_test_period_ends_referenced(void) {
+  common_cache_params_t cc_params = {.cache_size = 3, .hashpower = 8};
+  cache_t *cache = ClockPro_init(cc_params, NULL);
+  request_t *req = new_request();
+  req->obj_size = 1;
+
+  for (const char *page = "DFEFAFAD"; *page != '\0'; page++) {
+    _clockpro_request(cache, req, *page);
+  }
+  const cache_obj_t *a = _clockpro_peek(cache, req, 'A');
+  g_assert_nonnull(a);
+  g_assert_cmpint(a->clockpro.status, ==, CLOCKPRO_COLD);
+  g_assert_false(a->clockpro.in_test);
+  g_assert_true(a->clockpro.referenced);
+
+  _clockpro_request(cache, req, 'G');  // HAND_cold passes A
+  a = _clockpro_peek(cache, req, 'A');
+  g_assert_nonnull(a);
+  g_assert_cmpint(a->clockpro.status, ==, CLOCKPRO_COLD);
+  g_assert_false(a->clockpro.referenced);
+
+  free_request(req);
+  cache->cache_free(cache);
+}
+
 static void test_CR_LFU(gconstpointer user_data) {
   test_cache_algorithm(user_data, &test_data_truth[7]);
 }
@@ -984,6 +1088,13 @@ int main(int argc, char *argv[]) {
                   test_ClockPro_one_object_cache);
   g_test_add_func("/libCacheSim/cacheAlgo_ClockPro_test_hit_during_eviction",
                   test_ClockPro_test_hit_during_eviction);
+  g_test_add_func("/libCacheSim/cacheAlgo_ClockPro_variable_sizes",
+                  test_ClockPro_variable_sizes);
+  g_test_add_func(
+      "/libCacheSim/cacheAlgo_ClockPro_test_period_ends_unreferenced",
+      test_ClockPro_test_period_ends_unreferenced);
+  g_test_add_func("/libCacheSim/cacheAlgo_ClockPro_test_period_ends_referenced",
+                  test_ClockPro_test_period_ends_referenced);
   g_test_add_func("/libCacheSim/cacheAlgo_MRU_evict_only_object",
                   test_MRU_evict_only_object);
   g_test_add_data_func("/libCacheSim/cacheAlgo_QDLP_FIFO", reader,
